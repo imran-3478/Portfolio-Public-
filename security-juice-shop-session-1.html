@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OWASP Juice Shop — Lab Session 1 | Imran Akanda, Security Research</title>
+<meta name="description" content="Hands-on web application penetration testing lab: SQL injection admin bypass, IDOR broken access control and error-handling disclosure — with reproduction steps, impact and fixes.">
+<style>
+  :root{--bg:#0a0a0a;--fg:#f3f3ef;--muted:#a8a8a0;--card:#131311;--line:#26261f;--acc:#ffffff}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font-family:'Inter',system-ui,sans-serif;line-height:1.65;padding:32px 18px 64px}
+  .wrap{max-width:760px;margin:0 auto}
+  a{color:var(--fg)}
+  .back{display:inline-block;color:var(--muted);text-decoration:none;margin-bottom:28px;font-size:.95rem}
+  .back:hover{color:var(--fg)}
+  .eyebrow{letter-spacing:.18em;font-size:.75rem;color:var(--muted);text-transform:uppercase}
+  h1{font-size:2rem;line-height:1.2;margin:8px 0 10px}
+  .meta{color:var(--muted);font-size:.95rem;margin-bottom:8px}
+  .score{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 14px;font-size:.9rem;margin:10px 0 30px}
+  h2{font-size:1.3rem;margin:34px 0 10px}
+  h3{font-size:1.05rem;margin:20px 0 6px}
+  p,li{color:#d9d9d2}
+  .muted{color:var(--muted)}
+  ul,ol{padding-left:22px;margin:6px 0 10px}
+  code{background:#1c1c18;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:.88em}
+  pre{background:#111110;border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto;margin:10px 0}
+  pre code{background:none;border:none;padding:0}
+  .finding{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin:18px 0}
+  .sev{font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .fix{border-left:3px solid var(--acc);padding-left:14px;margin-top:10px}
+  footer{margin-top:48px;color:var(--muted);font-size:.9rem;border-top:1px solid var(--line);padding-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="index.html#security">← Back to portfolio</a>
+  <p class="eyebrow">Security Research · Lab Writeup</p>
+  <h1>OWASP Juice Shop — Lab Session 1</h1>
+  <p class="meta"><strong>Target:</strong> OWASP Juice Shop v20.5.0 — an intentionally vulnerable training application, run locally in a private lab (not exposed to the internet).<br>
+  <strong>Date:</strong> 2 December 2026 · <strong>Tester:</strong> Md. Al Imran Akanda (<a href="https://hackerone.com/imran_akanda" target="_blank" rel="noopener">imran_akanda</a>)</p>
+  <span class="score">🏆 3 of 118 challenges solved</span>
+
+  <div class="finding">
+    <p class="sev">Finding 1 · Injection · Critical class</p>
+    <h2 style="margin-top:6px">SQL Injection — Admin Authentication Bypass</h2>
+    <p><strong>Endpoint:</strong> <code>POST /rest/user/login</code></p>
+    <h3>What was wrong</h3>
+    <p>The login query builds SQL with the email string directly, so a quote in the input breaks out of the string and changes the query logic.</p>
+    <h3>Steps to reproduce</h3>
+    <ol>
+      <li>Send a login request with email <code>' OR 1=1--</code> and any password.</li>
+      <li>The condition <code>1=1</code> is always true and <code>--</code> comments out the rest of the query, so the database returns the first user in the table — the admin.</li>
+      <li>The server issues a valid session token for <code>admin@juice-sh.op</code> — full admin access without ever knowing the password.</li>
+    </ol>
+    <h3>Proof</h3>
+    <p>Token issued for the admin account; <code>GET /api/Users</code> with that token returned all 24 user accounts including roles.</p>
+    <h3>Impact (in a real app)</h3>
+    <p>Complete takeover of the highest-privilege account; from there, all user data is exposed.</p>
+    <p class="fix"><strong>Fix:</strong> Parameterised queries / prepared statements everywhere; never build SQL by string concatenation; least-privilege database accounts.</p>
+  </div>
+
+  <div class="finding">
+    <p class="sev">Finding 2 · Broken Access Control · High class</p>
+    <h2 style="margin-top:6px">IDOR — Reading Another User's Basket</h2>
+    <p><strong>Endpoint:</strong> <code>GET /rest/basket/{id}</code></p>
+    <h3>What was wrong</h3>
+    <p>The server checks <em>that</em> you are logged in, but not <em>whose</em> basket you are asking for. Changing the numeric ID returns another customer's basket contents.</p>
+    <h3>Steps to reproduce</h3>
+    <ol>
+      <li>Log in with any account.</li>
+      <li>Request <code>/rest/basket/2</code> instead of your own basket.</li>
+      <li>Another user's products are returned. (Without a token the same request correctly returns 401 — authentication exists, authorisation does not.)</li>
+    </ol>
+    <h3>Impact (in a real app)</h3>
+    <p>Any customer can enumerate and read every other customer's cart/orders — a privacy breach at scale.</p>
+    <p class="fix"><strong>Fix:</strong> On every object access, verify server-side that the object belongs to the caller — not just that a session exists.</p>
+  </div>
+
+  <div class="finding">
+    <p class="sev">Finding 3 · Security Misconfiguration · Low class</p>
+    <h2 style="margin-top:6px">Error Handling — Stack Trace Disclosure</h2>
+    <p>Malformed requests return detailed server error output instead of a generic message, leaking framework and path details an attacker can use to plan the next step.</p>
+    <p class="fix"><strong>Fix:</strong> Generic error pages for users; detailed traces only in server logs.</p>
+  </div>
+
+  <h2>Method notes</h2>
+  <ul>
+    <li>Recon first: map the API surface before touching anything.</li>
+    <li>One variable at a time: change only the email field → observe → conclude.</li>
+    <li>Every claim above is backed by a live request/response, not a guess.</li>
+    <li>The bug classes practised here — <strong>SQL injection</strong> and <strong>IDOR / broken access control</strong> — are consistently among the highest-paid categories in real bug-bounty programmes. The technique is identical; only the target's authorisation changes.</li>
+  </ul>
+
+  <h2>Next session</h2>
+  <p class="muted">XSS (reflected/DOM) challenges · JWT manipulation · password-reset flaws · deeper access-control chains.</p>
+
+  <footer>© 2026 Md. Al Imran Akanda — Security research conducted in a private lab on intentionally vulnerable software, for training and portfolio purposes.</footer>
+</div>
+</body>
+</html>
