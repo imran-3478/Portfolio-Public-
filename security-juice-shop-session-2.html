@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OWASP Juice Shop — Lab Session 2 | Imran Akanda, Security Research</title>
+<meta name="description" content="Web app pentest lab session 2: DOM XSS, reflected XSS, unsigned JWT acceptance and RS256-to-HS256 forged JWT — with reproduction steps, impact and fixes.">
+<style>
+  :root{--bg:#0a0a0a;--fg:#f3f3ef;--muted:#a8a8a0;--card:#131311;--line:#26261f;--acc:#ffffff}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font-family:'Inter',system-ui,sans-serif;line-height:1.65;padding:32px 18px 64px}
+  .wrap{max-width:760px;margin:0 auto}
+  a{color:var(--fg)}
+  .back{display:inline-block;color:var(--muted);text-decoration:none;margin-bottom:28px;font-size:.95rem}
+  .back:hover{color:var(--fg)}
+  .eyebrow{letter-spacing:.18em;font-size:.75rem;color:var(--muted);text-transform:uppercase}
+  h1{font-size:2rem;line-height:1.2;margin:8px 0 10px}
+  .meta{color:var(--muted);font-size:.95rem;margin-bottom:8px}
+  .score{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 14px;font-size:.9rem;margin:10px 0 30px}
+  h2{font-size:1.3rem;margin:34px 0 10px}
+  h3{font-size:1.05rem;margin:20px 0 6px}
+  p,li{color:#d9d9d2}
+  .muted{color:var(--muted)}
+  ul,ol{padding-left:22px;margin:6px 0 10px}
+  code{background:#1c1c18;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:.88em}
+  .finding{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin:18px 0}
+  .sev{font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .fix{border-left:3px solid var(--acc);padding-left:14px;margin-top:10px}
+  footer{margin-top:48px;color:var(--muted);font-size:.9rem;border-top:1px solid var(--line);padding-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="index.html#security">← Back to portfolio</a>
+  <p class="eyebrow">Security Research · Lab Writeup</p>
+  <h1>OWASP Juice Shop — Lab Session 2</h1>
+  <p class="meta"><strong>Target:</strong> OWASP Juice Shop v20.5.0 — an intentionally vulnerable training application, run locally in a private lab (not exposed to the internet).<br>
+  <strong>Date:</strong> 2 December 2026 · <strong>Tester:</strong> Md. Al Imran Akanda (<a href="https://hackerone.com/imran_akanda" target="_blank" rel="noopener">imran_akanda</a>) · <a href="security-juice-shop-session-1.html">Session 1</a></p>
+  <span class="score">🏆 4 new findings — 7 unique challenges solved across Sessions 1–2, of 118</span>
+
+  <div class="finding">
+    <p class="sev">Finding 1 · Cross-Site Scripting · High class</p>
+    <h2 style="margin-top:6px">DOM XSS in Search</h2>
+    <p><strong>Location:</strong> <code>/#/search?q=</code></p>
+    <h3>What was wrong</h3>
+    <p>The search term is written into the page's DOM without encoding, so an attacker-controlled search term can inject markup and script.</p>
+    <h3>Steps to reproduce</h3>
+    <ol>
+      <li>Open the search with the term <code>&lt;iframe src="javascript:alert(`xss`)"&gt;</code>.</li>
+      <li>The page inserts the term into the DOM; the iframe executes the script.</li>
+      <li>Proof: in a headless browser the alert dialog fired with the message <code>xss</code>.</li>
+    </ol>
+    <h3>Impact (in a real app)</h3>
+    <p>Anyone who gets a victim to open a crafted search link runs script in the victim's session — session theft, actions performed as the victim.</p>
+    <p class="fix"><strong>Fix:</strong> Context-aware output encoding; never insert untrusted data via innerHTML; sanitise with a vetted library such as DOMPurify.</p>
+  </div>
+
+  <div class="finding">
+    <p class="sev">Finding 2 · Cross-Site Scripting · High class</p>
+    <h2 style="margin-top:6px">Reflected XSS in Order Tracking</h2>
+    <p><strong>Location:</strong> <code>/#/track-result?id=</code></p>
+    <h3>What was wrong</h3>
+    <p>The order-id parameter is reflected into the page without encoding — the classic phishing shape: the payload lives in the link itself.</p>
+    <h3>Steps to reproduce</h3>
+    <ol>
+      <li>Craft a tracking link whose <code>id</code> is the same iframe payload.</li>
+      <li>A logged-in victim opening the link executes the attacker's script.</li>
+      <li>Proof: the alert fired in the browser on page load.</li>
+    </ol>
+    <h3>Impact (in a real app)</h3>
+    <p>One shared link means script execution in every recipient's session — ideal for credential and session phishing.</p>
+    <p class="fix"><strong>Fix:</strong> Encode all reflected values; validate the id format server-side; add a Content-Security-Policy as defence in depth.</p>
+  </div>
+
+  <div class="finding">
+    <p class="sev">Finding 3 · Broken Authentication · Critical class</p>
+    <h2 style="margin-top:6px">Unsigned JWT Accepted — Authentication Bypass</h2>
+    <h3>What was wrong</h3>
+    <p>The server verifies JWTs with the <code>none</code> algorithm allowed, so a token with <strong>no signature at all</strong> is trusted.</p>
+    <h3>Steps to reproduce</h3>
+    <ol>
+      <li>Build a JWT with header <code>{"alg":"none"}</code>, a body claiming email <code>jwtn3d@juice-sh.op</code> and role <code>admin</code>, and an empty signature.</li>
+      <li>Request <code>GET /api/Users</code> with it → <strong>200, all 24 users listed</strong> (with no token the same request returns 401).</li>
+    </ol>
+    <h3>Impact (in a real app)</h3>
+    <p>Anyone can mint an admin token for any account with a text editor — a complete authentication bypass.</p>
+    <p class="fix"><strong>Fix:</strong> Pin the allowed algorithm server-side; reject <code>none</code>; verify the signature on every request.</p>
+  </div>
+
+  <div class="finding">
+    <p class="sev">Finding 4 · Broken Authentication · Critical class</p>
+    <h2 style="margin-top:6px">Forged Signed JWT — RS256 → HS256 Algorithm Confusion</h2>
+    <h3>What was wrong</h3>
+    <p>Tokens are signed with RS256 (a private key signs, a public key verifies). The server also accepts HS256 — where the <strong>public</strong> key becomes the shared secret. The public key is public by design, served at <code>/encryptionkeys/jwt.pub</code>.</p>
+    <h3>Steps to reproduce</h3>
+    <ol>
+      <li>Download the server's RSA public key from <code>/encryptionkeys/jwt.pub</code>.</li>
+      <li>Sign an HS256 token (email <code>rsa_lord@juice-sh.op</code>, role <code>admin</code>) using that public key as the HMAC secret.</li>
+      <li>Request <code>GET /api/Users</code> with it → <strong>200, all 24 users listed</strong>.</li>
+    </ol>
+    <h3>Impact (in a real app)</h3>
+    <p>The same total bypass as Finding 3 — but it defeats a server that <em>does</em> check signatures, because the check itself is fooled.</p>
+    <p class="fix"><strong>Fix:</strong> Allow exactly one algorithm (RS256) in the verifier; never let the token's own header choose the verification method or key type.</p>
+  </div>
+
+  <h2>Method notes</h2>
+  <ul>
+    <li>Control first: every forged-token test was compared against no-token (401) and a real token (200), so the acceptance is attributable to the forgery itself.</li>
+    <li>XSS claims are backed by the browser: a headless Chromium recorded the actual alert dialogs firing — execution, not just reflection.</li>
+    <li>Session link: Session 1's SQL injection produced a <em>real</em> admin token; Session 2 shows an attacker needs no credentials at all — a forged token reaches the same data.</li>
+  </ul>
+
+  <h2>Next session</h2>
+  <p class="muted">Stored (API-only) XSS · password-reset flaws · SSRF · deeper access-control chains.</p>
+
+  <footer>© 2026 Md. Al Imran Akanda — Security research conducted in a private lab on intentionally vulnerable software, for training and portfolio purposes.</footer>
+</div>
+</body>
+</html>
